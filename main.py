@@ -12,6 +12,7 @@ from views.bank_view import BankView
 from views.casino_view import CasinoView
 from views.multi_view import MultiView
 from views.settings_view import SettingsView
+from views.userstats_vew import UserStatsView
 from assets import Assets
 import logging
 
@@ -33,7 +34,7 @@ class MainApp(ctk.CTk):
                 True,
                 ImageTk.PhotoImage(Image.open(self.assets.getAssetPath("snake.png"))),
             )
-        self.after(0, lambda: self.state("zoomed"))
+        self.after(0, lambda: self.state("normal"))
         self.configure(fg_color="black")
         self.title("Pynance Inc.")
         self.menu()
@@ -83,6 +84,10 @@ class MainApp(ctk.CTk):
                 dark_image=Image.open(self.assets.getAssetPath("settings.png")),
                 size=(24, 24),
             )
+            user_stats = ctk.CTkImage(
+                dark_image=Image.open(self.assets.getAssetPath("user-stats.png")),
+                size=(24,24),
+            )
         except:
             logo = None
             casino_pic = None
@@ -91,6 +96,7 @@ class MainApp(ctk.CTk):
             multi_pic = None
             bank_pic = None
             settings = None
+            user_stats = None
 
         button_style = {
             "text": "",
@@ -101,7 +107,7 @@ class MainApp(ctk.CTk):
             "hover_color": "#2a2d2e",
         }
 
-        self.menu_bar.grid_rowconfigure(6, weight=1)
+        self.menu_bar.grid_rowconfigure(7, weight=1)
         self.logo = ctk.CTkLabel(self.menu_bar, image=logo, text="")
         self.logo.grid(row=0, column=0, padx=8, pady=(8, 20))
 
@@ -145,13 +151,21 @@ class MainApp(ctk.CTk):
         )
         self.btn_bank.grid(row=5, column=0, padx=8, pady=2)
 
+        self.btn_userstats = ctk.CTkButton(
+            self.menu_bar,
+            image=user_stats,
+            command=lambda: self.show_frame("UserStats"),
+            **button_style,
+        )
+        self.btn_userstats.grid(row=6, column=0, padx=8, pady=2)
+
         self.btn_settings = ctk.CTkButton(
             self.menu_bar,
             image=settings,
             command=lambda: self.show_frame("Settings"),
             **button_style,
         )
-        self.btn_settings.grid(row=7, column=0, padx=8, pady=10)
+        self.btn_settings.grid(row=7, column=0, padx=8, pady=10, sticky="s")
 
         self.navigation_buttons = {
             "Casino": self.btn_casino,
@@ -160,6 +174,7 @@ class MainApp(ctk.CTk):
             "Multi": self.btn_multi,
             "Bank": self.btn_bank,
             "Settings": self.btn_settings,
+            "UserStats": self.btn_userstats,
         }
         self.frames = {}
         self.init_frames()
@@ -176,6 +191,7 @@ class MainApp(ctk.CTk):
             "Bank": BankView,
             "Multi": MultiView,
             "Settings": SettingsView,
+            "UserStats": UserStatsView,
         }
 
         for name, FrameClass in page_classes.items():
