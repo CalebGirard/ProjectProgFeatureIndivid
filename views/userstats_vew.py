@@ -26,7 +26,7 @@ def money(value, signed=False):
 def pct(value, signed=True):
     return f"{value:+.2f} %" if signed else f"{value:.2f} %"
 
-# Determiner la couleur du pnk (profit and loss) selon la valeur
+# Determiner la couleur du pnl (profit and loss) selon la valeur
 def pnl_color(value):
     return GREEN if value >= 0 else RED
 
@@ -93,10 +93,14 @@ def calculer_portfolio_stats(engine):
         unrealized_by_ticker[ticker] = pnl
     positions.sort(key=lambda p: p["value"], reverse=True)
 
+    # on cree un dictionaire du total realiser par ticker
     realized_by_ticker = dict(pstats.get("realized", {}))
     names = dict(pstats.get("names", {}))
 
+    # total actuel
     realized_total = sum(realized_by_ticker.values())
+
+    # total theorique
     unrealized_total = sum(unrealized_by_ticker.values())
 
     # on calcul le total de profit, des stocks et autres
