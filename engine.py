@@ -4,10 +4,11 @@ from Database import Database
 from random_events.random_events import random_eventer
 from Bank.bank import Bank
 import customtkinter as ctk
+import copy
 import json
 import time
 import math
-
+from settings_store import SettingsStore, sanitize_config
 
 class Engine:
     def __init__(
@@ -23,27 +24,44 @@ class Engine:
         self.database.rawMsgCallback = self.rawMsgCallback
         self.database.newConnCallback = self.newPlayer
         self.database.bankActionCallback = self.process_bank_action
-        self.doautobuy = ctk.BooleanVar(value=False)
-        self.autobuyprice = ctk.StringVar(value="")
-        self.selectedstock = ctk.StringVar(value="")
-        self.autosellprice = ctk.StringVar(value="")
-        self.autobuyammount = ctk.StringVar(value="")
-        self.autobuyrefresh = None
-        self.onMarketLoaded = None
-        self.database.startThread()
-        self.config = {
+        self.settings_store = SettingsStore()
+        defaults = {
             "num_stocks": market_def,
             "num_users": nbusers_def,
             "chaos": chaos_def,
             "difficulty": diff_mul_def,
             "starting_cash": starting_cash_def,
         }
+        saved_config, saved_auto = self.settings_store.load(defaults)
+        self.doautobuy = ctk.BooleanVar(value=saved_auto["enabled"])
+        self.autobuyprice = ctk.StringVar(value=saved_auto["buy_price"])
+        self.selectedstock = ctk.StringVar(value="")
+        self.autosellprice = ctk.StringVar(value=saved_auto["sell_price"])
+        self.autobuyammount = ctk.StringVar(value=saved_auto["amount"])
+        for var in (self.doautobuy,self.autobuyprice,self.autosellprice,self.autobuyammount,):
+            var.trace_add("write", lambda *_: self.save_settings())
+        self.autobuyrefresh = None
+        self.onMarketLoaded = None
+        self.database.startThread()
+        self.config = saved_config
         self.rebuild()
+
+    def save_settings(self):
+        self.settings_store.save(
+            self.config,
+            {
+                "enabled": bool(self.doautobuy.get()),
+                "amount": self.autobuyammount.get(),
+                "buy_price": self.autobuyprice.get(),
+                "sell_price": self.autosellprice.get(),
+            },
+        )
 
     def rebuild(self, config_changes=None):
         self.username = "host"
         if config_changes:
-            self.config.update(config_changes)
+            self.config.update(sanitize_config(config_changes, self.config))
+            self.save_settings()
         else:
             self.database.set("playerlist", [self.username])
         self.database.setPath("cash:host", self.config["starting_cash"])
@@ -62,8 +80,133 @@ class Engine:
         self.userbase.build_T4s()
         self.bank = Bank()
         self.bank.add_player(self.username)
+        self._reset_stats()
 
-    def sell(self, username, ticker, x):
+    def _reset_stats(self):
+        self.trades = {}
+        self.trade_stats = {}
+        self.trade_counter = 0
+        self.networth_history = []
+        self.networth_baseline = None
+        self._nw_key = None
+        self.database.set("trades", {})
+        self.database.set("trade_stats", {})
+
+    def _record_trade(self, username, side, stock, qty, auto=False):
+        price = float(stock.price)
+
+        stats = self.trade_stats.setdefault(
+            username,
+            {"realized": {}, "names": {}, "basis": {}, "wins": 0, "losses": 0, "volume": 0.0},
+        )
+
+        stats["names"][stock.ticker] = stock.name
+        basis = stats["basis"].get(stock.ticker, {"qty": 0, "avg": price})
+
+        avg_cost = basis["avg"]
+        pnl = pnl_pct = None
+        if side == "buy":
+            new_qty = basis["qty"] + qty
+            basis["avg"] = (basis["qty"] * avg_cost + qty * price) / new_qty
+            basis["qty"] = new_qty
+            stats["basis"][stock.ticker] = basis
+        else:
+            pnl = (price - avg_cost) * qty
+
+            pnl_pct = (price / avg_cost - 1) * 100 if avg_cost > 0 else 0.0
+
+            stats["realized"][stock.ticker] = stats["realized"].get(stock.ticker, 0.0) + pnl
+
+            stats["wins" if pnl > 0 else "losses"] += 1 if pnl != 0 else 0
+
+            basis["qty"] -= qty
+
+            if basis["qty"] <= 0:
+                stats["basis"].pop(stock.ticker, None)
+        stats["volume"] += price * qty
+
+        self.trade_counter += 1
+        log = self.trades.setdefault(username, [])
+        log.append(
+            {
+                "id": self.trade_counter,
+                "iteration": self.iteration,
+                "time": time.time(),
+                "side": side,
+                "ticker": stock.ticker,
+                "name": stock.name,
+                "qty": qty,
+                "price": price,
+                "total": price * qty,
+                "avg_cost": avg_cost,
+                "pnl": pnl,
+                "pnl_pct": pnl_pct,
+                "auto": bool(auto),
+            }
+        )
+        del log[:-1000]
+        self.database.set(
+            "trades", {u: copy.deepcopy(t[-150:]) for u, t in self.trades.items()}
+        )
+        self.database.set("trade_stats", copy.deepcopy(self.trade_stats))
+
+    def get_trade_data(self, username=None):
+        username = username or self.username
+        empty = {"realized": {}, "names": {}, "basis": {}, "wins": 0, "losses": 0, "volume": 0.0}
+
+        if self.hosting:
+            return list(self.trades.get(username, [])), self.trade_stats.get(username, empty)
+        
+        trades = (self.database.get("trades") or {}).get(username, [])
+        stats = (self.database.get("trade_stats") or {}).get(username, empty)
+
+        return list(trades), stats
+
+    def snapshot_wealth(self, username=None):
+        username = username or self.username
+        cash = self.database.getPath(f"cash:{username}")
+
+        if isinstance(cash, bool) or not isinstance(cash, (int, float)):
+            return None
+        
+        holdings = 0.0
+        positions = (self.database.get("portfolios") or {}).get(username, {})
+
+        for ticker, qty in positions.items():
+            stock = self.market.get_stock_by_ticker(ticker) if self.market else None
+            if stock is not None:
+                holdings += qty * stock.price
+
+        try:
+            loans = float(self.bank.get_total_loans(username))
+        except Exception:
+            loans = 0.0
+
+        return float(cash), holdings, loans
+
+    def record_networth(self):
+        key = (self.username, self.hosting)
+
+        if key != self._nw_key:
+            self._nw_key = key
+            self.networth_history = []
+            self.networth_baseline = None
+
+        wealth = self.snapshot_wealth()
+        if wealth is None:
+            return
+        net = wealth[0] + wealth[1] - wealth[2]
+
+        if self.networth_baseline is None:
+            self.networth_baseline = net
+        if self.networth_history and self.networth_history[-1][0] == self.iteration:
+            self.networth_history[-1] = (self.iteration, net)
+        else:
+            self.networth_history.append((self.iteration, net))
+
+        del self.networth_history[:-5000]
+
+    def sell(self, username, ticker, x, auto=False):
         current_stock = self.market.get_stock_by_ticker(ticker)
         if current_stock is None or x <= 0:
             return False
@@ -80,15 +223,20 @@ class Engine:
 
         spending = user_cash + x * current_stock.price
         self.database.setPath(f"cash:{username}", spending)
+
         positions[ticker] = owned - x
         if positions[ticker] == 0:
             del positions[ticker]
+
         portfolios[username] = positions
         self.database.set("portfolios", portfolios)
+
         current_stock.sell(x)
+        self._record_trade(username, "sell", current_stock, x, auto)
+
         return True
 
-    def buy(self, username, ticker, x):
+    def buy(self, username, ticker, x, auto=False):
         current_stock = self.market.get_stock_by_ticker(ticker)
         if current_stock is None or x <= 0:
             return False
@@ -100,11 +248,16 @@ class Engine:
 
         self.database.setPath(f"cash:{username}", user_cash - cost)
         portfolios = dict(self.database.get("portfolios") or {})
+
         positions = dict(portfolios.get(username, {}))
         positions[ticker] = positions.get(ticker, 0) + x
+
         portfolios[username] = positions
         self.database.set("portfolios", portfolios)
+
         current_stock.buy(x)
+        self._record_trade(username, "buy", current_stock, x, auto)
+
         return True
 
     def newPlayer(self, username):
@@ -254,13 +407,13 @@ class Engine:
             return
         elif sell_target is not None and stock.price >= sell_target:
             if self.hosting:
-                self.sell(self.username, stock.ticker, amount)
+                self.sell(self.username, stock.ticker, amount, True)
             else:
                 self.database.sendAsClient(f"/sell {stock.ticker} {amount}")
 
         elif buy_target is not None and stock.price <= buy_target:
             if self.hosting:
-                self.buy(self.username, stock.ticker, amount)
+                self.buy(self.username, stock.ticker, amount, True)
             else:
                 self.database.sendAsClient(f"/buy {stock.ticker} {amount}")
     
@@ -324,7 +477,9 @@ class Engine:
                         "prices": {t: s.price for t, s in self.market.stocks.items()},
                     },
                 )
+                
             self.process_auto_trade()
+            self.record_networth()
         else:
             snap = self.database.get("market")
             if snap and snap.get("id") != self.snapshot_id:
@@ -370,4 +525,4 @@ class Engine:
                 self.market.apply_tick(td["prices"])
 
             self.process_auto_trade()
-
+            self.record_networth()
