@@ -64,8 +64,10 @@ def calculer_portfolio_stats(engine):
     # on obtient le portfolio du joueur
     portfolio = (engine.database.get("portfolios") or {}).get(username, {})
 
+    # on obtient la base
     basis = pstats.get("basis", {})
-
+    
+    # on calcules les positions
     positions = []
     unrealized_by_ticker = {}
     for ticker, qty in sorted(portfolio.items()):
@@ -97,10 +99,12 @@ def calculer_portfolio_stats(engine):
     realized_total = sum(realized_by_ticker.values())
     unrealized_total = sum(unrealized_by_ticker.values())
 
+    # on calcul le total de profit, des stocks et autres
     stocks_total = realized_total + unrealized_total
     total_profit = net_worth - baseline
     other = total_profit - stocks_total
 
+    # on obtient les sources selon les ticker des stocks avec les quels on a interagit
     sources = []
     for ticker in set(realized_by_ticker) | set(unrealized_by_ticker):
         value = realized_by_ticker.get(ticker, 0.0) + unrealized_by_ticker.get(
@@ -109,17 +113,21 @@ def calculer_portfolio_stats(engine):
         sources.append((ticker, value))
     sources.sort(key=lambda item: abs(item[1]), reverse=True)
     
+    # on ajoute le casino et la banques dans les sources de profit
     if abs(other) >= 0.01:
         sources.append(("Casino / banque", other))
 
+    # on obtient le nombre de trade profitable, ainsi que non profitables et le nombre de trade total fermer
     wins = pstats.get("wins", 0)
     losses = pstats.get("losses", 0)
     closed = wins + losses
 
+    # on trouve dans les trades, le meilleur et le pire en terme de pnl (profit and loss)
     sells = [t for t in trades if t.get("pnl") is not None]
     best = max(sells, key=lambda t: t["pnl"], default=None)
     worst = min(sells, key=lambda t: t["pnl"], default=None)
 
+    # on retourne tout les valeurs dans un dictionaire pour l'utilisation dans le UI
     return {
         "username": username,
         "cash": cash,
@@ -144,7 +152,7 @@ def calculer_portfolio_stats(engine):
         "worst_trade": worst,
         "history": list(engine.networth_history),
     }
-    
+
 class UserStatsView(ctk.CTkFrame):
     def __init__(self, master, controller, engine):
         super().__init__(master, fg_color="#0b0e11")
@@ -212,6 +220,7 @@ class UserStatsView(ctk.CTkFrame):
             ("split", "LIQUIDITÉS / ACTIONS"),
             ("winrate", "TAUX DE RÉUSSITE"),
         ]
+
         for index, (key, title) in enumerate(titles):
             card = ctk.CTkFrame(cards, fg_color=CARD, corner_radius=8)
             card.grid(row=index // 3, column=index % 3, sticky="nsew", padx=3, pady=3)
