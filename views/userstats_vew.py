@@ -16,50 +16,63 @@ CARD = "#181a20"
 DARK = "#121418"
 GRID = "#2b313a"
 
+# convertir la valeur en text formater d'argent
 def money(value, signed=False):
     body = f"${abs(value):,.2f}"
     if signed:
         return ("+" if value >= 0 else "-") + body
     return ("-" if value < 0 else "") + body
 
-
 def pct(value, signed=True):
     return f"{value:+.2f} %" if signed else f"{value:.2f} %"
 
+# Determiner la couleur du pnk (profit and loss) selon la valeur
 def pnl_color(value):
     return GREEN if value >= 0 else RED
 
 
 def axis_money(value, _pos=None):
-    magnitude = abs(value)
-    if magnitude >= 1e9:
+    height = abs(value)
+    if height >= 1e9:
         return f"{value / 1e9:.1f}G"
-    if magnitude >= 1e6:
+    if height >= 1e6:
         return f"{value / 1e6:.1f}M"
-    if magnitude >= 1e3:
+    if height >= 1e3:
         return f"{value / 1e3:.0f}k"
     return f"{value:.0f}"
 
+# Calcul des statistiques du portfolio
 def calculer_portfolio_stats(engine):
+    # on obtient les informations du joueur
     username = engine.username
     trades, pstats = engine.get_trade_data(username)
 
+    # on obtient une "snapshot" (image) de la valeur du joueur
     wealth = engine.snapshot_wealth(username)
+
+    # on s'assure que wealth existe sinon on remplace par les valeurs par defaults (0,0,0)
     cash, holdings, loans = wealth if wealth else (0.0, 0.0, 0.0)
+
+    # on calcule la valeur total dont argent + (valeur total portfolio) - debts
     net_worth = cash + holdings - loans
+
+    # si on pas de baseline de networth, on la set ou networth calculer
     baseline = engine.networth_baseline
     if baseline is None:
         baseline = net_worth
 
+    # on obtient le portfolio du joueur
     portfolio = (engine.database.get("portfolios") or {}).get(username, {})
 
     basis = pstats.get("basis", {})
+
     positions = []
     unrealized_by_ticker = {}
     for ticker, qty in sorted(portfolio.items()):
         stock = engine.market.get_stock_by_ticker(ticker) if engine.market else None
         if stock is None or qty <= 0:
             continue
+        
         price = float(stock.price)
         avg = float(basis.get(ticker, {}).get("avg", price))
         pnl = (price - avg) * qty
@@ -131,6 +144,7 @@ def calculer_portfolio_stats(engine):
         "worst_trade": worst,
         "history": list(engine.networth_history),
     }
+    
 class UserStatsView(ctk.CTkFrame):
     def __init__(self, master, controller, engine):
         super().__init__(master, fg_color="#0b0e11")

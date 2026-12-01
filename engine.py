@@ -24,7 +24,9 @@ class Engine:
         self.database.rawMsgCallback = self.rawMsgCallback
         self.database.newConnCallback = self.newPlayer
         self.database.bankActionCallback = self.process_bank_action
+
         self.settings_store = SettingsStore()
+
         defaults = {
             "num_stocks": market_def,
             "num_users": nbusers_def,
@@ -32,14 +34,19 @@ class Engine:
             "difficulty": diff_mul_def,
             "starting_cash": starting_cash_def,
         }
+
         saved_config, saved_auto = self.settings_store.load(defaults)
+
         self.doautobuy = ctk.BooleanVar(value=saved_auto["enabled"])
         self.autobuyprice = ctk.StringVar(value=saved_auto["buy_price"])
         self.selectedstock = ctk.StringVar(value="")
         self.autosellprice = ctk.StringVar(value=saved_auto["sell_price"])
         self.autobuyammount = ctk.StringVar(value=saved_auto["amount"])
-        for var in (self.doautobuy,self.autobuyprice,self.autosellprice,self.autobuyammount,):
+        
+        # on ajoute la fonction save_settings() comme chose qui doit s'executer lorsqu'on change une valeurs
+        for var in (self.doautobuy,self.autobuyprice,self.autosellprice,self.autobuyammount):
             var.trace_add("write", lambda *_: self.save_settings())
+
         self.autobuyrefresh = None
         self.onMarketLoaded = None
         self.database.startThread()
@@ -47,6 +54,7 @@ class Engine:
         self.rebuild()
 
     def save_settings(self):
+        # on save les settings pour le auto buy/sell dans le fichier json creer par le settings_store
         self.settings_store.save(
             self.config,
             {
@@ -83,6 +91,7 @@ class Engine:
         self._reset_stats()
 
     def _reset_stats(self):
+        # on reset les statistiques de l'application
         self.trades = {}
         self.trade_stats = {}
         self.trade_counter = 0
@@ -93,38 +102,48 @@ class Engine:
         self.database.set("trade_stats", {})
 
     def _record_trade(self, username, side, stock, qty, auto=False):
+
         price = float(stock.price)
 
+        # on obtient met les valeurs par defaults dans les statistiques
         stats = self.trade_stats.setdefault(
             username,
             {"realized": {}, "names": {}, "basis": {}, "wins": 0, "losses": 0, "volume": 0.0},
         )
+
 
         stats["names"][stock.ticker] = stock.name
         basis = stats["basis"].get(stock.ticker, {"qty": 0, "avg": price})
 
         avg_cost = basis["avg"]
         pnl = pnl_pct = None
+
         if side == "buy":
+            # si on achete on calcule la quantite, le avg
             new_qty = basis["qty"] + qty
             basis["avg"] = (basis["qty"] * avg_cost + qty * price) / new_qty
             basis["qty"] = new_qty
             stats["basis"][stock.ticker] = basis
         else:
+            # si on vent on calcule le pnl (profit and loss), le pnl_pct (pourcentage de profit and loss)
             pnl = (price - avg_cost) * qty
 
             pnl_pct = (price / avg_cost - 1) * 100 if avg_cost > 0 else 0.0
 
             stats["realized"][stock.ticker] = stats["realized"].get(stock.ticker, 0.0) + pnl
 
+            # on met ajour le nombre de trades gagnant ou perdant selon si l'utilisateur a fait du profit
             stats["wins" if pnl > 0 else "losses"] += 1 if pnl != 0 else 0
 
             basis["qty"] -= qty
 
             if basis["qty"] <= 0:
                 stats["basis"].pop(stock.ticker, None)
+        
+        # on met a jour le volume
         stats["volume"] += price * qty
 
+        # on update le compteur de trades et l'historiques des trades
         self.trade_counter += 1
         log = self.trades.setdefault(username, [])
         log.append(
@@ -144,7 +163,11 @@ class Engine:
                 "auto": bool(auto),
             }
         )
+
+        # on garde seulement les 1000 derniers trades
         del log[:-1000]
+
+        # on updates dans la database les stats et les trades
         self.database.set(
             "trades", {u: copy.deepcopy(t[-150:]) for u, t in self.trades.items()}
         )
@@ -153,10 +176,12 @@ class Engine:
     def get_trade_data(self, username=None):
         username = username or self.username
         empty = {"realized": {}, "names": {}, "basis": {}, "wins": 0, "losses": 0, "volume": 0.0}
-
+        
+        # si on est le host, on peut directement acceder au information de trades de l'utilisateur
         if self.hosting:
             return list(self.trades.get(username, [])), self.trade_stats.get(username, empty)
         
+        # sinon on demande a la base de donner
         trades = (self.database.get("trades") or {}).get(username, [])
         stats = (self.database.get("trade_stats") or {}).get(username, empty)
 
@@ -166,9 +191,11 @@ class Engine:
         username = username or self.username
         cash = self.database.getPath(f"cash:{username}")
 
+        # on s'assure que cash est bien un nombre
         if isinstance(cash, bool) or not isinstance(cash, (int, float)):
             return None
         
+        # on calcule la valeur total du portfolio
         holdings = 0.0
         positions = (self.database.get("portfolios") or {}).get(username, {})
 
@@ -177,33 +204,44 @@ class Engine:
             if stock is not None:
                 holdings += qty * stock.price
 
+        # on obtient les debts du joueur
         try:
             loans = float(self.bank.get_total_loans(username))
         except Exception:
             loans = 0.0
 
+        # on retourne le cash, la valeur du portfolio et les debts
         return float(cash), holdings, loans
 
     def record_networth(self):
+        # on definie une clef
         key = (self.username, self.hosting)
 
+        # si la clef est la mauvaise, on l'update a la bonne
         if key != self._nw_key:
             self._nw_key = key
             self.networth_history = []
             self.networth_baseline = None
 
+        # on prend l'image de la valeur du joueur
         wealth = self.snapshot_wealth()
         if wealth is None:
             return
+        # networth = cash + (valeur portfolio) - debt
         net = wealth[0] + wealth[1] - wealth[2]
 
+        # si aucune base de networth on en definie une
         if self.networth_baseline is None:
             self.networth_baseline = net
+        
+        # si il y a deja eu une update de networth pour cette iteration de la simulation, on la met a jour
+        # sinon on l'ajoute a la fin
         if self.networth_history and self.networth_history[-1][0] == self.iteration:
             self.networth_history[-1] = (self.iteration, net)
         else:
             self.networth_history.append((self.iteration, net))
 
+        # on garde seulment les 5000 dernieres updates
         del self.networth_history[:-5000]
 
     def sell(self, username, ticker, x, auto=False):
@@ -376,10 +414,12 @@ class Engine:
             self.database.set("messages", messages)
 
     def process_auto_trade(self):
+        # on s'assure que l'auto buy est bien activer et que le market existe avant de continuer
         if not self.doautobuy.get() or not self.market:
             #print("Autobuy error/not active")
             return
 
+        # on s'assure que le montant du nombre d'action a acheter est positif
         try:
             amount = int(self.autobuyammount.get())
             if amount <= 0:
@@ -388,6 +428,7 @@ class Engine:
             #print("Invalid buy ammount")
             return
 
+        # on s'assure que le buy et sell ammount sont bien des nombres
         try:
             sell_target = float(self.autosellprice.get()) if self.autosellprice.get().strip() else None
         except ValueError:
@@ -398,11 +439,17 @@ class Engine:
         except ValueError:
             buy_target = None
 
+        # si ils ne sont pas des nombres on quite la fonction
         if sell_target is None and buy_target is None:
             #print("No auto buy/sell price")
             return
 
+        # on trouve le stock selectioner
         stock = self.market.find_stock_by_long_name(self.selectedstock.get())
+
+        # si il extiste pas on termine la fonction
+        # sinon si le prix du stock est plus elever que le prix de vente automatique selectioner, on vend
+        # sinon si le prix du stock est inferieur au prix d'achat automatique selectioner, on achete
         if not stock:
             return
         elif sell_target is not None and stock.price >= sell_target:
@@ -416,7 +463,8 @@ class Engine:
                 self.buy(self.username, stock.ticker, amount, True)
             else:
                 self.database.sendAsClient(f"/buy {stock.ticker} {amount}")
-    
+
+        # on appele le callback de refresh si il est bien definie
         if self.autobuyrefresh:
             self.autobuyrefresh()
 

@@ -26,6 +26,7 @@ def sanitize_config(raw, fallback):
             if isinstance(value, bool):
                 raise ValueError
             value = float(value)
+            
             if not low <= value <= high: 
                 raise ValueError
         except (TypeError, ValueError):
